@@ -1,41 +1,489 @@
-# Galaxy S24 Ultra (`e3q`) PixelOS 17 — BakaSU + SUSFS 云端编译工作流
+name: Build PixelOS e3q Kernel (BakaSU + SUSFS)
 
-本仓库用于在 **GitHub Actions 云端** 免费编译完全匹配当前 PixelOS Android 17（`6.1.177-g55ca35539bd3`）的 **BakaSU + SUSFS v2.4.0 省心满血版内核**，Mac 本地 0 编译空间占用，全程约 10–18 分钟。
+on:
+  workflow_dispatch:
+    inputs:
+      bakasu_ref:
+        description: "BakaSU branch, tag, or commit SHA"
+        required: true
+        type: string
+        default: "main"
+      enable_nomount:
+        description: "NoMount v2.3.1 (kernel-level invisible mount)"
+        required: false
+        type: boolean
+        default: true
+      enable_bbg:
+        description: "Baseband Guard (protect EFS/baseband partitions)"
+        required: false
+        type: boolean
+        default: true
+      enable_unicode_fix:
+        description: "Unicode path traversal / detection bypass fix"
+        required: false
+        type: boolean
+        default: true
+      enable_bbrv3:
+        description: "TCP BBRv3 (default congestion control) + CAKE/FQ_CODEL"
+        required: false
+        type: boolean
+        default: true
+      enable_networking:
+        description: "IP_SET + IPv6 NAT + TTL/HL + WireGuard"
+        required: false
+        type: boolean
+        default: true
+      enable_ntsync:
+        description: "NTSync (Windows NT sync primitives for Winlator/Wine)"
+        required: false
+        type: boolean
+        default: true
+      enable_droidspaces:
+        description: "DroidSpaces / Linux container support (KABI-safe SYSVIPC, NS, TMPFS xattr/ACL)"
+        required: false
+        type: boolean
+        default: true
+      enable_cifs:
+        description: "CIFS / SMB3 kernel filesystem mount support"
+        required: false
+        type: boolean
+        default: true
+      enable_optimizations:
+        description: "20 SM8650 perf/scheduler patches (keeps stock HZ=250)"
+        required: false
+        type: boolean
+        default: true
 
-## 核心兼容性保障（与原版 ROM 严格对齐）
-- **精确源码基准**：锁定 ROM 同源基准提交 `WhySooooFurious/android_kernel_samsung_sm8650@55ca35539bd3`
-- **精确工具链**：使用同款 AOSP `clang-r596125`（`clang 22.0.2`）
-- **避雷与 ABI 锁定**：
-  - 强制关闭 `CONFIG_DEBUG_INFO_BTF`（避免触发原作者标注的真机 bootloop）
-  - 锁死 `CONFIG_HZ=250`、`CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=512`、`LTO_NONE`、`CFI_CLANG`、`MODVERSIONS`，确保与 ROM 的 `/vendor_dlkm/*.ko` 驱动 100% 兼容
+jobs:
+  build:
+    name: Build e3q BakaSU + SUSFS Kernel
+    runs-on: ubuntu-latest
+    env:
+      KERNEL_REPO: https://github.com/WhySooooFurious/android_kernel_samsung_sm8650.git
+      KERNEL_COMMIT: 55ca35539bd375d080a691711ecd5bb65b79f3bf
+      CLANG_VER: clang-r596125
 
-## 集成特性（默认全开，可在网页端手动开关）
-- **Root 与隐藏**：BakaSU + SUSFS v2.4.0（内联 Hook）+ NoMount v2.3.1 + Baseband Guard（防基带/EFS 篡改）+ Unicode 路径绕过修复
-- **网络增强**：TCP BBRv3（默认拥塞控制）+ CAKE/FQ_CODEL + IP_SET + IPv6 NAT + TTL/HL + WireGuard
-- **极客特性**：NTSync（Winlator/Wine）、DroidSpaces / 原生 Linux 容器全家桶（KABI 安全版 SYSVIPC + 命名空间 + TMPFS xattr/ACL）、CIFS/SMB3 内核挂载、20 项 SM8650 性能/调度微调补丁（保持 `HZ=250`）
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
 
----
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /usr/share/swift || true
+          df -h
 
-## 一、上传到 GitHub 并触发云端编译
-1. 在 GitHub 上新建一个仓库（公开或私有均可，例如 `e3q-bakasu-kernel`）。
-2. 将本目录下的 `.github/workflows/build-e3q-bakasu.yml`（和本 `README.md`）推送到该仓库：
-   ```bash
-   cd "/Volumes/DataHub/RDP/Google Antigravity/e3q-bakasu-kernel"
-   git init -b main
-   git add .
-   git commit -m "Add PixelOS e3q BakaSU + SUSFS cloud build workflow"
-   git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
-   git push -u origin main
-   ```
-   *(如果你不想本地敲 git，也可以直接在 GitHub 网页新建仓库后点 **Add file → Create new file**，路径填 `.github/workflows/build-e3q-bakasu.yml` 并粘贴内容提交。)*
-3. 打开仓库页面的 **Actions** 标签 → 左侧选择 **Build PixelOS e3q Kernel (BakaSU + SUSFS)** → 点击右侧 **Run workflow**（保持默认全选即可）开始编译。
-4. 等待约 **10–18 分钟** 编译完成后，进入该次 Run 页面最底部的 **Artifacts**，下载 `e3q-PixelOS17-BakaSU...-SUSFS-Full` 压缩包，解压后即可得到约 18 MB 的 `*-AnyKernel3.zip`（以及 `final.config`）。
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip python3 git curl
 
----
+      - name: Clone exact PixelOS e3q kernel base (55ca35539bd3)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/kernel"
+          cd "$GITHUB_WORKSPACE/kernel"
+          git init
+          git remote add origin "$KERNEL_REPO"
+          git fetch --depth 1 origin "$KERNEL_COMMIT"
+          git checkout FETCH_HEAD
+          echo "KERNEL_DIR=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$GITHUB_WORKSPACE/out" >> "$GITHUB_ENV"
 
-## 二、刷入与兜底建议
-1. **刷前兜底**：建议从 `pixelos_gapps_e3q.zip` 中先提取原版 `boot.img` 留作救援底牌；万一需要回退，TWRP 单刷原版 `boot.img` 即可 5 秒恢复，不会动任何数据。
-2. **刷入内核**：进 TWRP（`Advanced → ADB Sideload` 或直接拷贝进手机 Install），刷入编译好的 `e3q-PixelOS17-BakaSU...-AnyKernel3.zip`，完成后直接 **Reboot System**。
-3. **开机配置**：
-   - 安装对应的 **BakaSU Manager**（不要与其他分支管理器混用）；
-   - 按需配合 `ksu_module_susfs` / `BRENE` 模块管理 SUSFS 隐藏策略。
+      - name: Download AOSP Clang toolchain (${{ env.CLANG_VER }})
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 aosp-clang
+          cd aosp-clang
+          git sparse-checkout set "$CLANG_VER"
+          echo "CLANG_BIN=$GITHUB_WORKSPACE/aosp-clang/$CLANG_VER/bin" >> "$GITHUB_ENV"
+
+      - name: Clone support repositories (SUSFS, kernel_patches, AnyKernel3)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth 1 -b gki-android14-6.1 --single-branch \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          git clone --depth 1 https://github.com/WildKernels/kernel_patches.git kernel_patches
+          git clone --depth 1 -b gki-2.0 --single-branch \
+            https://github.com/WildKernels/AnyKernel3.git AnyKernel3
+          echo "SUSFS4KSU=$GITHUB_WORKSPACE/susfs4ksu" >> "$GITHUB_ENV"
+          echo "KERNEL_PATCHES=$GITHUB_WORKSPACE/kernel_patches" >> "$GITHUB_ENV"
+
+      - name: Integrate BakaSU (${{ inputs.bakasu_ref }})
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "${{ inputs.bakasu_ref }}"
+
+          if [ ! -f "$KERNEL_DIR/KernelSU/kernel/Kconfig" ] || [ ! -f "$KERNEL_DIR/KernelSU/kernel/Makefile" ]; then
+            echo "ERROR: BakaSU kernel integration missing" >&2
+            exit 1
+          fi
+
+          cd "$KERNEL_DIR/KernelSU"
+          git fetch origin --tags --unshallow 2>/dev/null || git fetch origin --tags 2>/dev/null || true
+
+          KSU_GIT_VERSION=$(git rev-list --count HEAD 2>/dev/null || echo "0")
+          KSU_GIT_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || echo "v0.0.1")
+          KSU_SHORT=$(git rev-parse --short=8 HEAD)
+          KSU_VERSION=$((30700 + KSU_GIT_VERSION))
+          KSU_BRANCH="${{ inputs.bakasu_ref }}"
+
+          kbuild="$KERNEL_DIR/KernelSU/kernel/Kbuild"
+          if grep -q "LOCAL_GIT_EXISTS" "$kbuild"; then
+            sed -i 's/^LOCAL_GIT_EXISTS.*/LOCAL_GIT_EXISTS := 1/' "$kbuild"
+          fi
+          if grep -q '^REPO_NAME := ReSukiSU' "$kbuild"; then
+            sed -i 's/^REPO_NAME := ReSukiSU/REPO_NAME := BakaSU/' "$kbuild"
+          fi
+
+          compat="$KERNEL_DIR/KernelSU/kernel/tools/susfs_compat.mk"
+          if [ -f "$compat" ] && grep -q 'Please wait susfs update' "$compat"; then
+            sed -i '/susfs has NOT update with latest KernelSU source/,$d' "$compat"
+          fi
+
+          sed -i "s|^KSU_VERSION :=.*|KSU_VERSION := ${KSU_VERSION}|" "$kbuild"
+          sed -i "s|^KSU_TAG_NAME.*:=.*|KSU_TAG_NAME := ${KSU_GIT_TAG}|" "$kbuild"
+          sed -i "s|^KSU_COMMIT_SHA  :=.*|KSU_COMMIT_SHA  := ${KSU_SHORT}|" "$kbuild"
+          sed -i "s|^KSU_BRANCH_NAME :=.*|KSU_BRANCH_NAME := ${KSU_BRANCH}|" "$kbuild"
+
+          echo "KSU_VERSION=$KSU_VERSION" >> "$GITHUB_ENV"
+          echo "KSU_GIT_TAG=$KSU_GIT_TAG" >> "$GITHUB_ENV"
+          echo "KSU_SHORT=$KSU_SHORT" >> "$GITHUB_ENV"
+          echo "Integrated BakaSU $KSU_GIT_TAG ($KSU_VERSION, $KSU_SHORT)"
+
+      - name: Integrate SUSFS v2.4.0 (gki-android14-6.1)
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          cp "$SUSFS4KSU/kernel_patches/fs/"* ./fs/
+          cp "$SUSFS4KSU/kernel_patches/include/linux/"* ./include/linux/
+          cp "$SUSFS4KSU/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch" ./
+
+          sed -i '/#ifdef CONFIG_SECURITY_DEFEX/,/^#endif/d' fs/open.c
+          patch -p1 --forward < 50_add_susfs_in_gki-android14-6.1.patch
+          rm -f 50_add_susfs_in_gki-android14-6.1.patch
+
+          if [ ! -f fs/susfs.c ]; then
+            echo "ERROR: fs/susfs.c missing after SUSFS patch" >&2
+            exit 1
+          fi
+
+          if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
+            sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
+          fi
+          if grep -q '__fold_filemap_fixup_entry' fs/proc/task_mmu.c && ! grep -q '#include <linux/page_size_compat.h>' fs/proc/task_mmu.c; then
+            sed -i '/#include <linux\/pkeys.h>/a #include <linux/page_size_compat.h>' fs/proc/task_mmu.c
+          fi
+
+      - name: Integrate NoMount v2.3.1
+        if: inputs.enable_nomount
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -
+
+      - name: Integrate Baseband Guard (BBG)
+        if: inputs.enable_bbg
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          curl -LSs https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+
+      - name: Apply Unicode path bypass fix
+        if: inputs.enable_unicode_fix
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/unicode_bypass_fix_6.1+.patch"
+
+      - name: Apply DroidSpaces KABI-safe SYSVIPC patch
+        if: inputs.enable_droidspaces
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/droidspaces/fix_sysvipc_kabi_6_7_8.patch"
+
+      - name: Apply NTSync patches
+        if: inputs.enable_ntsync
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/ntsync/ntsync_base.patch"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/ntsync/ntsync_compat_android14-6.1.patch"
+
+      - name: Apply TCP BBRv3 patch
+        if: inputs.enable_bbrv3
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android14-6.1.patch"
+
+      - name: Apply IPv6 NAT fix patch
+        if: inputs.enable_networking
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          patch -p1 --forward < "$KERNEL_PATCHES/common/IPv6_NAT_FIX.patch"
+
+      - name: Apply 20 SM8650 optimization patches (preserving HZ=250)
+        if: inputs.enable_optimizations
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          for p in \
+            optimized_mem_operations.patch \
+            file_struct_8bytes_align.patch \
+            reduce_cache_pressure.patch \
+            mem_opt_prefetch.patch \
+            optimise_memcmp.patch \
+            int_sqrt.patch \
+            reduce_gc_thread_sleep_time.patch \
+            add_timeout_wakelocks_globally.patch \
+            f2fs_reduce_congestion.patch \
+            reduce_freeze_timeout.patch \
+            add_limitation_scaling_min_freq.patch \
+            re_write_limitation_scaling_min_freq.patch \
+            adjust_cpu_scan_order.patch \
+            avoid_extra_s2idle_wake_attempts.patch \
+            disable_cache_hot_buddy.patch \
+            f2fs_enlarge_min_fsync_blocks.patch \
+            increase_ext4_default_commit_age.patch \
+            increase_sk_mem_packets.patch \
+            reduce_pci_pme_wakeups.patch \
+            silence_irq_cpu_logspam.patch \
+            silence_system_logspam.patch \
+            use_unlikely_wrap_cpufreq.patch
+          do
+            echo "Applying $p"
+            patch -p1 --forward < "$KERNEL_PATCHES/common/$p"
+          done
+
+          echo "Applying clear_page_16bytes_align.patch (6.1 adaptation)"
+          sed -e 's/SYM_FUNC_START_PI(clear_page)/SYM_FUNC_START(__pi_clear_page)/' \
+            "$KERNEL_PATCHES/common/clear_page_16bytes_align.patch" | patch -p1 --forward
+
+          sed -i 's/pm_wakeup_event(dev, 2 \* MSEC_PER_SEC);/pm_wakeup_event(dev, ktime_to_ms(min) + 1);/' \
+            kernel/time/alarmtimer.c
+
+      - name: Clean version string and protected ABI exports
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          sed -i 's/-dirty//' ./scripts/setlocalversion
+          rm -rf ./android/abi_gki_protected_exports_*
+
+      - name: Configure standalone oem/e3q_defconfig and verify invariants
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          export PATH="$CLANG_BIN:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+
+          mkdir -p "$OUT_DIR"
+          make O="$OUT_DIR" ARCH=arm64 LLVM=1 LLVM_IAS=1 oem/e3q_defconfig
+
+          CFG="$OUT_DIR/.config"
+          SC="$KERNEL_DIR/scripts/config"
+
+          # BakaSU + SUSFS Inline Hook
+          "$SC" --file "$CFG" --enable CONFIG_KSU
+          "$SC" --file "$CFG" --disable CONFIG_KSU_TRACEPOINT_HOOK
+          "$SC" --file "$CFG" --disable CONFIG_KSU_MANUAL_HOOK
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS
+          "$SC" --file "$CFG" --enable CONFIG_KSU_MULTI_MANAGER_SUPPORT
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SUS_PATH
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SUS_MOUNT
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SUS_KSTAT
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SPOOF_UNAME
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_ENABLE_LOG
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_SUS_MAP
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_OPEN_REDIRECT
+          "$SC" --file "$CFG" --enable CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+
+          if [ "${{ inputs.enable_nomount }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_NOMOUNT
+          fi
+
+          if [ "${{ inputs.enable_bbg }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_BBG
+            sed -i '/^CONFIG_LSM=/ { /baseband_guard/! s/"$/,baseband_guard"/ }' "$CFG"
+          fi
+
+          if [ "${{ inputs.enable_bbrv3 }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_NET_SCH_FQ
+            "$SC" --file "$CFG" --enable CONFIG_NET_SCH_FQ_CODEL
+            "$SC" --file "$CFG" --enable CONFIG_NET_SCH_CAKE
+            "$SC" --file "$CFG" --enable CONFIG_TCP_CONG_ADVANCED
+            "$SC" --file "$CFG" --enable CONFIG_TCP_CONG_BBR
+            "$SC" --file "$CFG" --enable CONFIG_TCP_CONG_BBR3
+            "$SC" --file "$CFG" --enable CONFIG_TCP_CONG_CUBIC
+            "$SC" --file "$CFG" --enable CONFIG_DEFAULT_BBR3
+            "$SC" --file "$CFG" --disable CONFIG_DEFAULT_CUBIC
+            "$SC" --file "$CFG" --set-str CONFIG_DEFAULT_TCP_CONG "bbr3"
+          fi
+
+          if [ "${{ inputs.enable_networking }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET
+            "$SC" --file "$CFG" --set-val CONFIG_IP_SET_MAX 65534
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_BITMAP_IP
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_BITMAP_IPMAC
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_BITMAP_PORT
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IP
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IPMARK
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IPPORT
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IPPORTIP
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IPPORTNET
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_IPMAC
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_MAC
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_NETPORTNET
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_NET
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_NETNET
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_NETPORT
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_HASH_NETIFACE
+            "$SC" --file "$CFG" --enable CONFIG_IP_SET_LIST_SET
+            "$SC" --file "$CFG" --enable CONFIG_NETFILTER_XT_MATCH_ADDRTYPE
+            "$SC" --file "$CFG" --enable CONFIG_NETFILTER_XT_SET
+            "$SC" --file "$CFG" --enable CONFIG_NETFILTER_XT_TARGET_LOG
+            "$SC" --file "$CFG" --enable CONFIG_NETFILTER_XT_MATCH_RECENT
+            "$SC" --file "$CFG" --enable CONFIG_IP6_NF_NAT
+            "$SC" --file "$CFG" --enable CONFIG_IP6_NF_TARGET_MASQUERADE
+            "$SC" --file "$CFG" --enable CONFIG_IP_NF_TARGET_TTL
+            "$SC" --file "$CFG" --enable CONFIG_IP6_NF_TARGET_HL
+            "$SC" --file "$CFG" --enable CONFIG_IP6_NF_MATCH_HL
+            "$SC" --file "$CFG" --enable CONFIG_NET_ACT_CONNMARK
+            "$SC" --file "$CFG" --enable CONFIG_WIREGUARD
+          fi
+
+          if [ "${{ inputs.enable_ntsync }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_NTSYNC
+          fi
+
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_SYSVIPC
+            "$SC" --file "$CFG" --enable CONFIG_POSIX_MQUEUE
+            "$SC" --file "$CFG" --enable CONFIG_IPC_NS
+            "$SC" --file "$CFG" --enable CONFIG_PID_NS
+            "$SC" --file "$CFG" --enable CONFIG_USER_NS
+            "$SC" --file "$CFG" --enable CONFIG_DEVTMPFS
+            "$SC" --file "$CFG" --enable CONFIG_MACVLAN
+            "$SC" --file "$CFG" --enable CONFIG_BINFMT_SCRIPT
+            "$SC" --file "$CFG" --enable CONFIG_BINFMT_ELF
+            "$SC" --file "$CFG" --enable CONFIG_TMPFS_XATTR
+            "$SC" --file "$CFG" --enable CONFIG_TMPFS_POSIX_ACL
+          fi
+
+          if [ "${{ inputs.enable_cifs }}" = "true" ]; then
+            "$SC" --file "$CFG" --enable CONFIG_NETWORK_FILESYSTEMS
+            "$SC" --file "$CFG" --enable CONFIG_NETFS_SUPPORT
+            "$SC" --file "$CFG" --enable CONFIG_KEYS
+            "$SC" --file "$CFG" --enable CONFIG_CIFS
+            "$SC" --file "$CFG" --enable CONFIG_CIFS_XATTR
+            "$SC" --file "$CFG" --enable CONFIG_CIFS_POSIX
+          fi
+
+          # Hard-lock ROM-critical ABI / boot settings
+          "$SC" --file "$CFG" --disable CONFIG_DEBUG_INFO_BTF
+          "$SC" --file "$CFG" --disable CONFIG_DEBUG_INFO_BTF_MODULES
+          "$SC" --file "$CFG" --disable CONFIG_HZ_100
+          "$SC" --file "$CFG" --enable CONFIG_HZ_250
+          "$SC" --file "$CFG" --set-val CONFIG_HZ 250
+          "$SC" --file "$CFG" --set-val CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX 512
+
+          make O="$OUT_DIR" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          cp "$CFG" "$GITHUB_WORKSPACE/final.config"
+
+          # Fail-fast assertions
+          ! grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$CFG"
+          grep -q '^CONFIG_HZ=250$' "$CFG"
+          grep -q '^CONFIG_HZ_250=y$' "$CFG"
+          grep -q '^CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=512$' "$CFG"
+          grep -q '^CONFIG_LTO_NONE=y$' "$CFG"
+          grep -q '^CONFIG_CFI_CLANG=y$' "$CFG"
+          grep -q '^CONFIG_MODVERSIONS=y$' "$CFG"
+          grep -q '^CONFIG_KSU=y$' "$CFG"
+          grep -q '^CONFIG_KSU_SUSFS=y$' "$CFG"
+          if [ "${{ inputs.enable_bbg }}" = "true" ]; then
+            grep -q '^CONFIG_LSM=.*baseband_guard' "$CFG"
+          fi
+          if [ "${{ inputs.enable_bbrv3 }}" = "true" ]; then
+            grep -q '^CONFIG_DEFAULT_BBR3=y$' "$CFG"
+          fi
+
+      - name: Compile kernel Image
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_DIR"
+          export PATH="$CLANG_BIN:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export LLVM=1
+          export LLVM_IAS=1
+          make O="$OUT_DIR" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image
+
+      - name: Package AnyKernel3 zip & verify Image metadata
+        run: |
+          set -euo pipefail
+          IMG="$OUT_DIR/arch/arm64/boot/Image"
+          test -f "$IMG"
+
+          cp "$IMG" "$GITHUB_WORKSPACE/AnyKernel3/Image"
+          rm -rf "$GITHUB_WORKSPACE/AnyKernel3/.git"
+
+          sed -i "s|^kernel\.string=.*|kernel.string=PixelOS17 e3q BakaSU${KSU_VERSION} SUSFS Full|" \
+            "$GITHUB_WORKSPACE/AnyKernel3/anykernel.sh"
+
+          ZIP_NAME="e3q-PixelOS17-BakaSU${KSU_VERSION}-SUSFS-Full-AnyKernel3.zip"
+          cd "$GITHUB_WORKSPACE/AnyKernel3"
+          zip -r9 "$GITHUB_WORKSPACE/$ZIP_NAME" ./*
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+
+          python3 - "$IMG" "$ZIP_NAME" << 'PY' >> "$GITHUB_STEP_SUMMARY"
+          import sys, re, gzip, hashlib
+          img_path, zip_name = sys.argv[1], sys.argv[2]
+          raw = open(img_path, "rb").read()
+          m = re.search(rb"Linux version [^\x00\n]{10,250}", raw)
+          banner = m.group(0).decode("utf-8", "replace") if m else "not found"
+          st = raw.find(b"IKCFG_ST")
+          ed = raw.find(b"IKCFG_ED", st if st != -1 else 0)
+          cfg = gzip.decompress(raw[st + 8 : ed]).decode("utf-8", "replace") if st != -1 and ed != -1 else ""
+          keys = [
+              "CONFIG_DEBUG_INFO_BTF", "CONFIG_HZ", "CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX",
+              "CONFIG_LTO_NONE", "CONFIG_CFI_CLANG", "CONFIG_MODVERSIONS",
+              "CONFIG_KSU", "CONFIG_KSU_SUSFS", "CONFIG_NOMOUNT", "CONFIG_BBG",
+              "CONFIG_DEFAULT_BBR3", "CONFIG_NTSYNC", "CONFIG_SYSVIPC", "CONFIG_CIFS"
+          ]
+          lines = [line for line in cfg.splitlines() if any(line.startswith(k + "=") or line.startswith("# " + k + " is not set") for k in keys)]
+          print("## Build Summary")
+          print(f"- **Artifact**: `{zip_name}`")
+          print(f"- **Image SHA-256**: `{hashlib.sha256(raw).hexdigest()}`")
+          print(f"- **Banner**: `{banner}`")
+          print("\n### Verified IKCONFIG Flags")
+          print("```text")
+          print("\n".join(lines))
+          print("```")
+          PY
+
+      - name: Upload AnyKernel3 zip and final.config
+        uses: actions/upload-artifact@v4
+        with:
+          name: e3q-PixelOS17-BakaSU${{ env.KSU_VERSION }}-SUSFS-Full
+          path: |
+            ${{ env.ZIP_NAME }}
+            final.config
+          retention-days: 30
+
+      - name: Upload patch rejects on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-debug-rejects
+          path: |
+            kernel/**/*.rej
+            final.config
+          if-no-files-found: ignore
