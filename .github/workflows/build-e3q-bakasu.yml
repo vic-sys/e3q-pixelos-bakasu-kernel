@@ -1,0 +1,41 @@
+# Galaxy S24 Ultra (`e3q`) PixelOS 17 — BakaSU + SUSFS 云端编译工作流
+
+本仓库用于在 **GitHub Actions 云端** 免费编译完全匹配当前 PixelOS Android 17（`6.1.177-g55ca35539bd3`）的 **BakaSU + SUSFS v2.4.0 省心满血版内核**，Mac 本地 0 编译空间占用，全程约 10–18 分钟。
+
+## 核心兼容性保障（与原版 ROM 严格对齐）
+- **精确源码基准**：锁定 ROM 同源基准提交 `WhySooooFurious/android_kernel_samsung_sm8650@55ca35539bd3`
+- **精确工具链**：使用同款 AOSP `clang-r596125`（`clang 22.0.2`）
+- **避雷与 ABI 锁定**：
+  - 强制关闭 `CONFIG_DEBUG_INFO_BTF`（避免触发原作者标注的真机 bootloop）
+  - 锁死 `CONFIG_HZ=250`、`CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=512`、`LTO_NONE`、`CFI_CLANG`、`MODVERSIONS`，确保与 ROM 的 `/vendor_dlkm/*.ko` 驱动 100% 兼容
+
+## 集成特性（默认全开，可在网页端手动开关）
+- **Root 与隐藏**：BakaSU + SUSFS v2.4.0（内联 Hook）+ NoMount v2.3.1 + Baseband Guard（防基带/EFS 篡改）+ Unicode 路径绕过修复
+- **网络增强**：TCP BBRv3（默认拥塞控制）+ CAKE/FQ_CODEL + IP_SET + IPv6 NAT + TTL/HL + WireGuard
+- **极客特性**：NTSync（Winlator/Wine）、DroidSpaces / 原生 Linux 容器全家桶（KABI 安全版 SYSVIPC + 命名空间 + TMPFS xattr/ACL）、CIFS/SMB3 内核挂载、20 项 SM8650 性能/调度微调补丁（保持 `HZ=250`）
+
+---
+
+## 一、上传到 GitHub 并触发云端编译
+1. 在 GitHub 上新建一个仓库（公开或私有均可，例如 `e3q-bakasu-kernel`）。
+2. 将本目录下的 `.github/workflows/build-e3q-bakasu.yml`（和本 `README.md`）推送到该仓库：
+   ```bash
+   cd "/Volumes/DataHub/RDP/Google Antigravity/e3q-bakasu-kernel"
+   git init -b main
+   git add .
+   git commit -m "Add PixelOS e3q BakaSU + SUSFS cloud build workflow"
+   git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
+   git push -u origin main
+   ```
+   *(如果你不想本地敲 git，也可以直接在 GitHub 网页新建仓库后点 **Add file → Create new file**，路径填 `.github/workflows/build-e3q-bakasu.yml` 并粘贴内容提交。)*
+3. 打开仓库页面的 **Actions** 标签 → 左侧选择 **Build PixelOS e3q Kernel (BakaSU + SUSFS)** → 点击右侧 **Run workflow**（保持默认全选即可）开始编译。
+4. 等待约 **10–18 分钟** 编译完成后，进入该次 Run 页面最底部的 **Artifacts**，下载 `e3q-PixelOS17-BakaSU...-SUSFS-Full` 压缩包，解压后即可得到约 18 MB 的 `*-AnyKernel3.zip`（以及 `final.config`）。
+
+---
+
+## 二、刷入与兜底建议
+1. **刷前兜底**：建议从 `pixelos_gapps_e3q.zip` 中先提取原版 `boot.img` 留作救援底牌；万一需要回退，TWRP 单刷原版 `boot.img` 即可 5 秒恢复，不会动任何数据。
+2. **刷入内核**：进 TWRP（`Advanced → ADB Sideload` 或直接拷贝进手机 Install），刷入编译好的 `e3q-PixelOS17-BakaSU...-AnyKernel3.zip`，完成后直接 **Reboot System**。
+3. **开机配置**：
+   - 安装对应的 **BakaSU Manager**（不要与其他分支管理器混用）；
+   - 按需配合 `ksu_module_susfs` / `BRENE` 模块管理 SUSFS 隐藏策略。
